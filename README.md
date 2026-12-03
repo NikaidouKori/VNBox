@@ -139,15 +139,7 @@ cargo test -p vnbox-core
 
 ---
 
-## 技术栈与致谢
-
-| 领域 | 选型 / 组件 |
-| :--- | :--- |
-| 语言与桌面框架 | Rust (Edition 2024)、[GPUI (fork)](https://github.com/NikaidouKori/gpui)、[gpui-kit (fork)](https://github.com/NikaidouKori/gpui-kit) |
-| 本地存储与检索 | SQLite (`sqlx`)、纯 Rust `VNX1` 倒排索引引擎（Delta + ULEB128 + `ruzstd`）、`nucleo-matcher` + `strsim`（VNDB 实体检索）、`ib-matcher`（拼音 / 罗马字匹配） |
-| 离线 AI 推理 | 纯 Rust 零外部运行时推理引擎：UTF-8 字节级空洞卷积 `TitleByteTCN`（INT8 `VNT1`，577 KB）+ 内嵌 OpenCC 折叠表的 LightGBM 树集成 `SaveGbdtModel`（`VNG2`，124 KB） |
-| 网络与同步 | `reqwest`、SSE 流式对话 (`eventsource-stream`)、WebDAV、`zip` |
-| 系统集成 | 7-Zip、Locale Emulator、Windows API (`windows` / `pelite`) |
+## 致谢
 
 **Fork 依赖说明**：
 - [`NikaidouKori/gpui`](https://github.com/NikaidouKori/gpui)：基于 [`sonorahq/gpui`](https://github.com/sonorahq/gpui)（Apache-2.0），在 Windows DirectX 渲染器中移植了 [`Kyant0/AndroidLiquidGlass`](https://github.com/Kyant0/AndroidLiquidGlass)（Apache-2.0）的液态玻璃着色器（折射、7 波段色散、鲜艳度与边缘高光）。
