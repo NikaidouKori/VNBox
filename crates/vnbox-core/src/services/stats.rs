@@ -1,10 +1,14 @@
-//! 游玩统计模态框的数据快照与聚合计算（纯函数，便于单元测试）。
+//! 游玩统计：近一年会话快照加载与聚合计算（总时长 / 通关数 / 热力图 / 社团与时长排行）。
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Datelike as _, Duration, Local, NaiveDate, TimeZone as _, Weekday};
-use vnbox_core::models::{GameStatus, PlaySession};
-use vnbox_core::services::library::GameWithTags;
+use chrono::{DateTime, Datelike as _, Duration, Local, NaiveDate, TimeZone as _};
+
+use crate::db::Store;
+use crate::error::CoreResult;
+use crate::models::{GameStatus, PlaySession};
+use crate::repo::PlaySessionRepo;
+use crate::services::library::GameWithTags;
 
 /// 全年热力图展示的周数（52 周 = 364 天，覆盖完整 12 个月）。
 pub const HEATMAP_WEEKS: usize = 52;
@@ -30,7 +34,8 @@ pub struct HeatmapDay {
 
 #[derive(Clone, Debug)]
 pub struct HeatmapWeek {
-    pub month_label: Option<String>,
+    /// 本列需要标注的月份（1..=12）。
+    pub month_label: Option<u32>,
     pub days: Vec<HeatmapDay>,
 }
 
@@ -247,7 +252,7 @@ pub fn build_overview(
             if (week_ix == 0 && day_ix == 0 && label_first_week) || date.day() == 1 {
                 let m = date.month();
                 if last_labeled_month != Some(m) && !is_future {
-                    month_label = Some(format!("{m}月"));
+                    month_label = Some(m);
                     last_labeled_month = Some(m);
                 }
             }
@@ -293,58 +298,30 @@ pub fn build_overview(
     }
 }
 
-/// 星期中文短标签。
-pub fn weekday_short_zh(weekday: Weekday) -> &'static str {
-    match weekday {
-        Weekday::Mon => "周一",
-        Weekday::Tue => "周二",
-        Weekday::Wed => "周三",
-        Weekday::Thu => "周四",
-        Weekday::Fri => "周五",
-        Weekday::Sat => "周六",
-        Weekday::Sun => "周日",
-    }
+/// 加载热力图窗口内（近一年）已结束的游玩会话。
+pub async fn load_session_snapshot(store: &Store, today: NaiveDate) -> CoreResult<SessionSnapshot> {
+    let window_sessions =
+        PlaySessionRepo::list_finished_since(store, heatmap_query_since_unix(today))?;
+    Ok(SessionSnapshot { window_sessions })
 }
 
-/// 将总时长拆分为大数字与单位（用于顶部 KPI，如 `("386.5", "小时")` 或 `("42", "分钟")`）。
-pub fn format_kpi_playtime(seconds: i64) -> (String, &'static str) {
-    if seconds <= 0 {
-        return ("0".into(), "小时");
-    }
-    if seconds < 3600 {
-        let mins = (seconds / 60).max(1);
-        return (mins.to_string(), "分钟");
-    }
-    let tenths = ((seconds as f64 / 3600.0) * 10.0).round() as i64;
-    let text = if tenths % 10 == 0 {
-        format!("{}", tenths / 10)
-    } else {
-        format!("{}.{}", tenths / 10, tenths % 10)
-    };
-    (text, "小时")
-}
-
-/// 排行榜右侧紧凑时长格式（如 `108.5h`、`86h`、`45m`）。
-pub fn format_short_hours(seconds: i64) -> String {
-    if seconds <= 0 {
-        return "0h".into();
-    }
-    if seconds < 3600 {
-        let mins = (seconds / 60).max(1);
-        return format!("{mins}m");
-    }
-    let tenths = ((seconds as f64 / 3600.0) * 10.0).round() as i64;
-    if tenths % 10 == 0 {
-        format!("{}h", tenths / 10)
-    } else {
-        format!("{}.{}h", tenths / 10, tenths % 10)
-    }
+/// 仍在运行中的游戏的实时会话增量（秒）：`running` 为 `(game_id, 会话开始 Unix 秒)`。
+pub fn live_play_deltas<'a>(
+    running: impl IntoIterator<Item = (&'a str, i64)>,
+    now: i64,
+) -> HashMap<String, i64> {
+    running
+        .into_iter()
+        .map(|(id, started_at)| (id.to_string(), (now - started_at).max(0)))
+        .filter(|(_, delta)| *delta > 0)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vnbox_core::models::Game;
+    use crate::models::Game;
+    use chrono::Weekday;
 
     fn sample_game_item(
         id: &str,
@@ -472,14 +449,11 @@ mod tests {
         assert_eq!(overview.developer_ranking[0].developer, "Key");
         assert_eq!(overview.developer_ranking[0].game_count, 2);
         assert_eq!(
-            format_short_hours(overview.developer_ranking[0].play_seconds),
-            "108.5h"
+            overview.developer_ranking[0].play_seconds,
+            108 * 3600 + 1800
         );
         assert_eq!(overview.game_ranking[0].id, "g1");
-        assert_eq!(
-            format_short_hours(overview.game_ranking[0].play_seconds),
-            "68h"
-        );
+        assert_eq!(overview.game_ranking[0].play_seconds, 68 * 3600);
     }
 
     #[test]
@@ -499,19 +473,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn compact_hour_formatting() {
-        assert_eq!(format_kpi_playtime(0), ("0".into(), "小时"));
-        assert_eq!(format_kpi_playtime(45 * 60), ("45".into(), "分钟"));
-        assert_eq!(
-            format_kpi_playtime(386 * 3600 + 1800),
-            ("386.5".into(), "小时")
-        );
-        assert_eq!(format_kpi_playtime(86 * 3600), ("86".into(), "小时"));
-        assert_eq!(format_short_hours(86 * 3600), "86h");
-        assert_eq!(format_short_hours(46 * 3600 + 1800), "46.5h");
-        assert_eq!(format_short_hours(25 * 60), "25m");
     }
 }

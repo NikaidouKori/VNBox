@@ -1,8 +1,13 @@
+pub mod app;
 pub mod app_settings;
+pub mod appearance;
 pub mod archive_password;
 pub mod extractor;
+pub mod game_config;
+pub mod import;
 pub mod library;
 pub mod name_extractor;
 pub mod patch;
 pub mod save_finder;
 pub mod save_slot;
+pub mod stats;

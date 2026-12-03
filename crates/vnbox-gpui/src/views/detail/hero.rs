@@ -17,10 +17,8 @@ use crate::ui::motion::TAP_SCALE_PILL;
 use crate::ui::surfaces::{PillSize, orb_placeholder, pill_badge, pill_surface};
 use crate::ui::tap::TapExt as _;
 use crate::ui::theme::{DARK_CANVAS_RGB, LIGHT_CANVAS_RGB, Palette};
-use crate::utils::{
-    ImageRegion, LIGHT_LUMA_THRESHOLD, LumaGrid, build_vertical_fade_mask, format_playtime,
-    hero_cache_path, read_hero_cache,
-};
+use crate::utils::{build_vertical_fade_mask, format_playtime, hero_render};
+use vnbox_core::media::{ImageRegion, LumaGrid, hero_cache_path, read_hero_cache};
 
 /// 左上角（返回按钮）、右上角（窗口控制栏）与底部（标题与操作栏）区域。
 const TOP_LEFT_REGION: ImageRegion = ImageRegion {
@@ -84,7 +82,7 @@ impl HeroBackdrop {
         if trimmed.is_empty() {
             return None;
         }
-        let (image, luma) = read_hero_cache(&hero_cache_path(app_data_dir, trimmed))?;
+        let (image, luma) = hero_render(read_hero_cache(&hero_cache_path(app_data_dir, trimmed))?);
         Some(Self {
             source: HeroSource::Game(trimmed.to_string()),
             image,
@@ -128,9 +126,9 @@ impl HeroBackdrop {
         box_height: f32,
         fallback: &Palette,
     ) -> Palette {
-        match self.luma.cover_region_luma(region, box_width, box_height) {
-            Some(l) if l >= LIGHT_LUMA_THRESHOLD => Palette::light(),
-            Some(_) => Palette::dark(),
+        match self.luma.is_light_region(region, box_width, box_height) {
+            Some(true) => Palette::light(),
+            Some(false) => Palette::dark(),
             None => *fallback,
         }
     }

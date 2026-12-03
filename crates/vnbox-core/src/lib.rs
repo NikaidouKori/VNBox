@@ -5,6 +5,7 @@ pub mod error;
 pub mod extractor;
 pub mod launcher;
 pub mod llm;
+pub mod media;
 pub mod models;
 pub mod name_extractor;
 pub mod net;

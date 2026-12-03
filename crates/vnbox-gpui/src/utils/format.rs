@@ -42,16 +42,6 @@ pub fn format_bytes(bytes: i64) -> Option<String> {
     Some(format!("{value:.1} {}", UNITS[unit]))
 }
 
-/// 拼接 Windows 路径（`base` 为空时直接返回 `leaf`）。
-pub fn join_windows_path(base: &str, leaf: &str) -> String {
-    let base = base.trim().trim_end_matches(['\\', '/']);
-    if base.is_empty() {
-        leaf.to_string()
-    } else {
-        format!("{base}\\{leaf}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,14 +60,5 @@ mod tests {
         assert_eq!(format_bytes(0), None);
         assert_eq!(format_bytes(512).as_deref(), Some("512 B"));
         assert_eq!(format_bytes(1536).as_deref(), Some("1.5 KB"));
-    }
-
-    #[test]
-    fn windows_join() {
-        assert_eq!(
-            join_windows_path("D:\\Games\\", "a.exe"),
-            "D:\\Games\\a.exe"
-        );
-        assert_eq!(join_windows_path("", "a.exe"), "a.exe");
     }
 }

@@ -112,8 +112,7 @@ impl ScraperSection {
         }
         let state = self.settings.read(cx);
         let token = key_binding(slot.provider).0(state).trim().to_string();
-        let proxy =
-            Some(state.settings.scrapers.proxy_url.trim().to_string()).filter(|p| !p.is_empty());
+        let proxy = state.proxy_url();
         if token.is_empty() {
             slot.feedback = Some(Feedback::error(format!(
                 "请先填写 {} 访问密钥。",

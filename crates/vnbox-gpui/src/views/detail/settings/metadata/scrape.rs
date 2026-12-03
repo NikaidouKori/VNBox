@@ -7,9 +7,7 @@ use gpui::{
     SharedString, Subscription, Task, Window, div, img, prelude::*, px, relative,
 };
 use gpui_kit::assets::IconName;
-use vnbox_core::scraper::{
-    self, MetadataUpdateOptions, ScrapeOptions, ScrapeSource, ScrapedMetadata,
-};
+use vnbox_core::scraper::{self, ScrapeOptions, ScrapeSource, ScrapedMetadata};
 
 use crate::gpui_tokio::Tokio;
 use crate::services::AppServices;
@@ -173,31 +171,13 @@ impl ScrapePanel {
         self.applying = Some(candidate.id.clone());
         cx.notify();
 
-        let settings = self.settings.read(cx).settings.clone();
-        let scrapers = settings.scrapers;
-        let ai = settings.ai;
-        let opts = ScrapeOptions::from_settings(&scrapers);
-        let proxy = opts.proxy().map(str::to_string);
-        let update_opts = MetadataUpdateOptions {
-            overwrite_description: self.overwrite_description,
-            merge_tags: self.merge_tags,
-            download_fanart: scrapers.download_fanart,
-        };
-        let enrich = Tokio::spawn(cx, async move {
-            scraper::enrich_candidate(candidate, &opts).await
+        let (overwrite, merge) = (self.overwrite_description, self.merge_tags);
+        let game_id = self.game_id.clone();
+        let apply = self.library.update(cx, |l, cx| {
+            l.apply_scraped_candidate(game_id, candidate, overwrite, merge, cx)
         });
-        let (library, game_id) = (self.library.clone(), self.game_id.clone());
         cx.spawn(async move |this, cx| {
-            let outcome = match enrich.await {
-                Ok(enriched) => {
-                    let patch = enriched.to_update_input(&update_opts);
-                    let save = library.update(cx, |l, cx| {
-                        l.apply_scraped_metadata(game_id, patch, proxy, ai, cx)
-                    });
-                    save.await.map(|()| enriched)
-                }
-                Err(err) => Err(err),
-            };
+            let outcome = apply.await;
             let _ = this.update(cx, |this, cx| {
                 this.applying = None;
                 this.feedback = Some(match outcome {

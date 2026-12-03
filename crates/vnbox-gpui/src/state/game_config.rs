@@ -1,19 +1,18 @@
 //! 单个游戏的启动 / 存档 / 补丁配置 Store。
 //! 启动与存档配置整对象覆盖写入，经 [`OrderedWriter`] 串行落库以保证「最后一次修改生效」。
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use chrono::Local;
 use gpui::{Context, EventEmitter, Task};
-use vnbox_core::models::{
-    Game, LaunchConfig, Patch, PatchSourceType, SaveConfig, SaveSlot, SaveSlotSource,
-};
+use vnbox_core::models::{Game, Patch, SaveSlot, SaveSlotSource};
 use vnbox_core::patcher::OverlayReport;
+use vnbox_core::save_finder::SaveDirCandidate;
+use vnbox_core::services::game_config::{imported_save_name, manual_backup_name};
 use vnbox_core::services::library::{self, GameWithTags};
 use vnbox_core::services::patch::{
     self as patch_service, ImportGamePatchInput, ImportedGamePatch, PatchImportDraft,
 };
+use vnbox_core::services::save_finder::{ScanGameSaveInput, scan_game_save_candidates};
 use vnbox_core::services::save_slot::{
     self as slot_service, BackupGameSaveInput, DeleteGameSaveInput, ImportGameSaveInput,
     RestoreGameSaveInput,
@@ -21,112 +20,8 @@ use vnbox_core::services::save_slot::{
 
 use crate::gpui_tokio::{OrderedWriter, Tokio};
 use crate::services::AppServices;
-use crate::utils::join_windows_path;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct LaunchSettings {
-    pub locale_emulator: bool,
-    pub le_profile: String,
-    pub ai_overlay: bool,
-    pub executable_path: String,
-    pub launch_args: String,
-    /// 界面未暴露、但需要原样保留的自定义环境变量。
-    custom_env: HashMap<String, String>,
-}
-
-fn non_blank(value: Option<&String>) -> Option<String> {
-    value
-        .map(|v| v.trim())
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
-}
-
-fn non_blank_or(value: &str, fallback: impl FnOnce() -> String) -> String {
-    let value = value.trim();
-    if value.is_empty() {
-        fallback()
-    } else {
-        value.to_string()
-    }
-}
-
-/// 启动程序路径：相对路径基于安装目录展开为绝对路径。
-fn resolve_executable_path(install_dir: &str, exe_rel_path: &str) -> String {
-    let rel = exe_rel_path.trim();
-    if Path::new(rel).is_absolute() || install_dir.trim().is_empty() {
-        rel.to_string()
-    } else {
-        join_windows_path(install_dir, if rel.is_empty() { "game.exe" } else { rel })
-    }
-}
-
-impl LaunchSettings {
-    pub fn from_game(game: &Game) -> Self {
-        let mut settings = Self {
-            locale_emulator: false,
-            le_profile: "ja-JP".into(),
-            ai_overlay: false,
-            executable_path: resolve_executable_path(&game.install_dir, &game.exe_rel_path),
-            launch_args: game.launch_args.clone().unwrap_or_default(),
-            custom_env: HashMap::new(),
-        };
-        if let Some(cfg) = game.launch_config_json.as_ref() {
-            settings.locale_emulator = cfg.locale_emulator;
-            settings.le_profile = non_blank(cfg.le_profile.as_ref()).unwrap_or(settings.le_profile);
-            settings.ai_overlay = cfg.ai_overlay;
-            settings.custom_env = cfg.custom_env.clone();
-        }
-        settings
-    }
-
-    fn to_config(&self) -> LaunchConfig {
-        LaunchConfig {
-            locale_emulator: self.locale_emulator,
-            le_profile: Some(self.le_profile.clone()),
-            ai_overlay: self.ai_overlay,
-            custom_env: self.custom_env.clone(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SaveSettings {
-    pub save_path: String,
-    /// `on-exit` / `on-launch` / `manual`
-    pub auto_backup: String,
-    pub max_backups: u32,
-    pub backup_before_switch: bool,
-}
-
-impl SaveSettings {
-    pub fn from_game(game: &Game) -> Self {
-        let save_path = non_blank(game.save_dir.as_ref()).unwrap_or_default();
-        let cfg = game.save_config_json.as_ref();
-        Self {
-            save_path,
-            auto_backup: cfg
-                .and_then(|c| non_blank(c.auto_backup_timing.as_ref()))
-                .unwrap_or_else(|| "on-exit".into()),
-            max_backups: cfg.and_then(|c| c.max_backups).unwrap_or(10),
-            backup_before_switch: cfg.is_none_or(|c| c.backup_before_switch),
-        }
-    }
-
-    fn to_config(&self) -> SaveConfig {
-        SaveConfig {
-            auto_backup_timing: Some(self.auto_backup.clone()),
-            max_backups: Some(self.max_backups),
-            backup_before_switch: self.backup_before_switch,
-        }
-    }
-}
-
-pub struct NewPatch {
-    pub name: String,
-    pub note: String,
-    pub source_type: PatchSourceType,
-    pub source_path: PathBuf,
-}
+pub use vnbox_core::services::game_config::{LaunchSettings, SaveSettings};
 
 pub struct SwitchOutcome {
     pub slot_name: String,
@@ -227,8 +122,24 @@ impl GameConfigState {
         }));
     }
 
+    /// 在常见位置查找该游戏可能的存档文件夹（最多 5 个候选）。
+    pub fn scan_save_candidates(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<SaveDirCandidate>, String>> {
+        let svc = AppServices::core(cx);
+        let input = ScanGameSaveInput {
+            game_id: Some(self.game_id.clone()),
+            limit: Some(5),
+            ..Default::default()
+        };
+        Tokio::run(cx, async move {
+            scan_game_save_candidates(&svc.store, svc.save_finder, svc.resource_dir, input).await
+        })
+    }
+
     pub fn has_save_path(&self) -> bool {
-        !self.saves.save_path.trim().is_empty()
+        self.saves.has_save_path()
     }
 
     /// 最近一次备份（最新存档位）的创建时间。
@@ -286,9 +197,7 @@ impl GameConfigState {
         let input = BackupGameSaveInput {
             game_id: self.game_id.clone(),
             save_dir: self.saves.save_path.clone(),
-            name: non_blank_or(name, || {
-                format!("手动备份 {}", Local::now().format("%m-%d %H:%M"))
-            }),
+            name: manual_backup_name(name),
             note: Some(note),
             source: SaveSlotSource::Manual,
             max_backups: Some(self.saves.max_backups),
@@ -321,7 +230,7 @@ impl GameConfigState {
             game_id: self.game_id.clone(),
             save_dir: self.saves.save_path.clone(),
             source_path,
-            name: non_blank_or(name, || "外部导入存档".into()),
+            name: imported_save_name(name),
             note: Some(note),
             max_backups: Some(self.saves.max_backups),
         };
@@ -418,17 +327,11 @@ impl GameConfigState {
     /// 导入补丁第一步：复制 / 解压至暂存区并识别候选补丁根目录。
     pub fn prepare_patch_import(
         &self,
-        item: NewPatch,
+        source_path: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<Result<PatchImportDraft, String>> {
         let (store, resource_dir) = (AppServices::store(cx), self.resource_dir.clone());
-        let input = ImportGamePatchInput {
-            game_id: self.game_id.clone(),
-            source_path: item.source_path,
-            name: item.name,
-            note: Some(item.note),
-            source_type: item.source_type,
-        };
+        let input = ImportGamePatchInput::from_path(self.game_id.clone(), source_path);
         Tokio::run(cx, async move {
             patch_service::prepare_game_patch_import(&store, resource_dir, input).await
         })

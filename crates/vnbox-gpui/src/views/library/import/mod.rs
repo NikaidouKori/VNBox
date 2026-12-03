@@ -2,7 +2,6 @@
 //! 选择 `.exe` 直接入库，或解压压缩包（自动尝试密码本 / 手动输入密码）后选择可执行文件，入库后可选刮削元数据。
 
 mod dialogs;
-mod paths;
 
 use std::path::PathBuf;
 
@@ -10,15 +9,14 @@ use crate::ui::input::{InputEvent, InputState};
 use gpui::{Context, Entity, Render, Subscription, Task, Window, div, prelude::*};
 use tokio::sync::mpsc;
 use vnbox_core::extractor::{ExtractProgress, ExtractStage};
-use vnbox_core::scraper::{self, MetadataUpdateOptions, ScrapeOptions, ScrapedMetadata};
-use vnbox_core::services::extractor::{self, ExtractArchiveRequest, ExtractProgressEvent};
-use vnbox_core::services::library::{CreateGameInput, GameWithTags};
-use vnbox_core::services::name_extractor;
-
-use self::paths::{
-    derive_archive_folder_name, is_executable_path, resolve_executable_selection,
-    select_name_extraction_input, split_path,
+use vnbox_core::scraper::{self, ScrapeOptions, ScrapedMetadata};
+use vnbox_core::services::extractor::{self, ExtractProgressEvent};
+use vnbox_core::services::import::{
+    self, ArchivePlan, display_file_name, import_extract_request, is_executable_path,
+    is_password_error,
 };
+use vnbox_core::services::library::GameWithTags;
+
 use crate::gpui_tokio::Tokio;
 use crate::services::AppServices;
 use crate::state::covers::CoverStore;
@@ -73,10 +71,6 @@ struct ActiveExtractContext {
     output_dir: String,
     manual_passwords: Vec<PendingPasswordEntry>,
     failed_depth: usize,
-}
-
-fn is_password_error(message: &str) -> bool {
-    message.contains("密码")
 }
 
 fn error_or(err: String, fallback: &'static str) -> String {
@@ -238,12 +232,7 @@ impl GameImportFlow {
                 return;
             }
 
-            let (_, file_name) = split_path(&selected);
-            let archive_name = if file_name.is_empty() {
-                selected.clone()
-            } else {
-                file_name
-            };
+            let archive_name = display_file_name(&selected);
             let Ok((resource_dir, default_install_dir)) = this.update(cx, |this, cx| {
                 this.extract_progress.enter(ExtractProgressState {
                     archive_name: archive_name.clone(),
@@ -263,44 +252,22 @@ impl GameImportFlow {
                 return;
             };
 
-            let source_for_inspect = selected.clone();
-            let inspect_job = cx.update(|_, cx| {
+            let source = selected.clone();
+            let Ok(plan_task) = cx.update(|_, cx| {
                 Tokio::run(cx, async move {
-                    extractor::inspect_archive(resource_dir.as_deref(), source_for_inspect).await
+                    import::plan_archive_import(
+                        resource_dir.as_deref(),
+                        &source,
+                        &default_install_dir,
+                    )
+                    .await
                 })
-            });
-            let Ok(inspect_task) = inspect_job else {
+            }) else {
                 return;
             };
 
-            match inspect_task.await {
-                Ok(inspection) => {
-                    if !inspection.missing_parts.is_empty() {
-                        let missing = inspection.missing_parts.join("、");
-                        let _ = this.update(cx, |this, cx| {
-                            this.finish_import(
-                                Some(ImportErrorState {
-                                    title: "缺少分卷文件".into(),
-                                    message: format!("缺少部分分卷文件，无法解压：{missing}"),
-                                }),
-                                cx,
-                            );
-                        });
-                        return;
-                    }
-                    let entry = if inspection.entry_path.is_empty() {
-                        selected.as_str()
-                    } else {
-                        inspection.entry_path.as_str()
-                    };
-                    let folder_name = derive_archive_folder_name(entry, inspection.is_disguised);
-                    let preferred_dir = (!default_install_dir.trim().is_empty())
-                        .then_some(default_install_dir.as_str());
-                    let output_dir = extractor::resolve_extract_output_dir(
-                        &selected,
-                        preferred_dir,
-                        &folder_name,
-                    );
+            let error = match plan_task.await {
+                Ok(ArchivePlan::Ready { output_dir }) => {
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.run_extraction(
                             ActiveExtractContext {
@@ -315,20 +282,18 @@ impl GameImportFlow {
                             cx,
                         );
                     });
+                    return;
                 }
-                Err(err) => {
-                    let message = error_or(err, "导入游戏失败，请重试。");
-                    let _ = this.update(cx, |this, cx| {
-                        this.finish_import(
-                            Some(ImportErrorState {
-                                title: "导入失败".into(),
-                                message,
-                            }),
-                            cx,
-                        );
-                    });
-                }
-            }
+                Ok(ArchivePlan::MissingParts(missing)) => ImportErrorState {
+                    title: "缺少分卷文件".into(),
+                    message: format!("缺少部分分卷文件，无法解压：{}", missing.join("、")),
+                },
+                Err(err) => ImportErrorState {
+                    title: "导入失败".into(),
+                    message: error_or(err, "导入游戏失败，请重试。"),
+                },
+            };
+            let _ = this.update(cx, |this, cx| this.finish_import(Some(error), cx));
         })
         .detach();
     }
@@ -351,24 +316,14 @@ impl GameImportFlow {
 
         let store = AppServices::store(cx);
         let resource_dir = AppServices::get(cx).resource_dir.clone();
-        let request = ExtractArchiveRequest {
-            task_id: None,
-            source_path: ctx.source_path.clone(),
-            output_dir: ctx.output_dir.clone(),
-            password: None,
-            passwords: Some(
-                ctx.manual_passwords
-                    .iter()
-                    .map(|e| e.password.clone())
-                    .collect(),
-            ),
-            use_password_book: Some(true),
-            extract_nested: Some(true),
-            max_nested_depth: None,
-            delete_nested_archives: Some(true),
-            delete_source_after_extract: Some(false),
-            overwrite: Some(true),
-        };
+        let request = import_extract_request(
+            ctx.source_path.clone(),
+            ctx.output_dir.clone(),
+            ctx.manual_passwords
+                .iter()
+                .map(|e| e.password.clone())
+                .collect(),
+        );
 
         let (tx, mut rx) = mpsc::unbounded_channel::<ExtractProgressEvent>();
         let extract_task = Tokio::run(cx, async move {
@@ -537,51 +492,32 @@ impl GameImportFlow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (dir, exe_rel_path) = resolve_executable_selection(&exe_path, base_dir.as_deref());
-        let raw_target_name = select_name_extraction_input(&exe_path, base_dir.as_deref());
-
         let services = AppServices::get(cx);
-        let extractor_state = services.name_extractor.clone();
-        let resource_dir = services.resource_dir.clone();
-        let raw_for_model = raw_target_name.clone();
-        let exe_for_model = exe_path.clone();
-
-        let extract_title_task = Tokio::run(cx, async move {
-            name_extractor::extract_game_title(
-                extractor_state,
-                resource_dir,
-                raw_for_model,
-                Some(exe_for_model),
-            )
-            .await
-        });
+        let prepare = Tokio::spawn(
+            cx,
+            import::prepare_executable_import(
+                services.name_extractor.clone(),
+                services.resource_dir.clone(),
+                exe_path,
+                base_dir,
+            ),
+        );
 
         cx.spawn_in(window, async move |this, cx| {
-            let title = match extract_title_task.await {
-                Ok(res) if !res.title.trim().is_empty() => res.title.trim().to_string(),
-                _ => raw_target_name,
-            };
-
-            let input = CreateGameInput {
-                title,
-                original_title: None,
-                developer: None,
-                vndb_id: None,
-                bangumi_id: None,
-                install_dir: dir,
-                exe_rel_path: Some(exe_rel_path),
-                cover_path: None,
-                bg_path: None,
-                release_date: None,
-                engine: None,
-                language: None,
-                length_minutes: None,
-                external_rating: None,
-                description: None,
-                disk_size_bytes: None,
-                favorite: None,
-                tags: None,
-                aliases: None,
+            let input = match prepare.await {
+                Ok(input) => input,
+                Err(err) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.finish_import(
+                            Some(ImportErrorState {
+                                title: "导入失败".into(),
+                                message: err,
+                            }),
+                            cx,
+                        );
+                    });
+                    return;
+                }
             };
 
             let Ok(create_task) = this.update(cx, |this, cx| {
@@ -795,35 +731,12 @@ impl GameImportFlow {
         }
         cx.notify();
 
-        let settings = self.settings.read(cx).settings.clone();
-        let scrapers = settings.scrapers;
-        let ai = settings.ai;
-        let opts = ScrapeOptions::from_settings(&scrapers);
-        let proxy = opts.proxy().map(str::to_string);
-        let update_opts = MetadataUpdateOptions {
-            overwrite_description: true,
-            merge_tags: false,
-            download_fanart: scrapers.download_fanart,
-        };
-
-        let enrich = Tokio::spawn(cx, async move {
-            scraper::enrich_candidate(candidate, &opts).await
+        let apply = self.library.update(cx, |l, cx| {
+            l.apply_scraped_candidate(game_id, candidate, true, false, cx)
         });
-        let library = self.library.clone();
 
         cx.spawn(async move |this, cx| {
-            let outcome = match enrich.await {
-                Ok(enriched) => {
-                    let title = enriched.title.clone();
-                    let patch = enriched.to_update_input(&update_opts);
-                    let save = library.update(cx, |l, cx| {
-                        l.apply_scraped_metadata(game_id, patch, proxy, ai, cx)
-                    });
-                    save.await.map(|()| title)
-                }
-                Err(err) => Err(err),
-            };
-
+            let outcome = apply.await.map(|enriched| enriched.title);
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(title) => {

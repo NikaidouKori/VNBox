@@ -9,7 +9,8 @@ use super::{ContextMenuState, FilterTab, LibraryEvent, LibraryView, MenuGame, Pe
 use crate::state::library::{MediaKind, SectionId, status_label};
 use crate::ui::motion::{SPRING_CONTROL, SPRING_SECTION, SPRING_SHARED_LAYOUT};
 use crate::ui::toast::{ToastTone, toast};
-use crate::utils::{is_supported_image_path, pick_file};
+use crate::utils::pick_file;
+use vnbox_core::media::is_supported_image_path;
 
 impl LibraryView {
     pub(super) fn open_game(&mut self, id: String, cx: &mut Context<Self>) {

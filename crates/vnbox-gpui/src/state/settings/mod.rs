@@ -15,7 +15,7 @@ use vnbox_core::models::{
     GeneralAppearanceSettings, ScraperSettings, WebDavSyncSettings,
 };
 use vnbox_core::services::app_settings::{self, AppearanceAssetKind};
-use vnbox_core::services::archive_password;
+use vnbox_core::services::{appearance, archive_password};
 
 pub use self::passwords::AddPasswordOutcome;
 use crate::gpui_tokio::{OrderedWriter, Tokio};
@@ -92,12 +92,19 @@ impl SettingsState {
 
     /// 返回当前规范化的全局网络代理地址（空字符串返回 `None`）。
     pub fn proxy_url(&self) -> Option<String> {
-        normalize_proxy_url(&self.settings.scrapers.proxy_url)
+        appearance::proxy_url(&self.settings.scrapers)
     }
 
     /// 从 GPUI 全局上下文读取当前配置的代理地址（供不直接持有 `SettingsState` 的模块使用）。
     pub fn current_proxy(cx: &App) -> Option<String> {
         Self::global_entity(cx).and_then(|entity| entity.read(cx).proxy_url())
+    }
+
+    /// 从 GPUI 全局上下文读取当前完整设置快照。
+    pub fn current_settings(cx: &App) -> AppSettings {
+        Self::global_entity(cx)
+            .map(|entity| entity.read(cx).settings.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn global_entity(cx: &App) -> Option<Entity<Self>> {
@@ -197,17 +204,7 @@ impl SettingsState {
         filename: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let appearance = &mut self.settings.appearance;
-        match kind {
-            AppearanceAssetKind::Background => {
-                if appearance.custom_background != filename {
-                    appearance.custom_background_dark = None;
-                }
-                appearance.custom_background = filename;
-            }
-            AppearanceAssetKind::Cover => appearance.default_cover = filename,
-            AppearanceAssetKind::Fanart => appearance.default_fanart = filename,
-        }
+        appearance::set_asset_filename(&mut self.settings.appearance, kind, filename);
         self.changed(cx);
     }
 
@@ -246,9 +243,4 @@ impl SettingsState {
         );
         cx.emit(SettingsEvent::Reloaded);
     }
-}
-
-fn normalize_proxy_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }

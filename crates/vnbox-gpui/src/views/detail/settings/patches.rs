@@ -11,12 +11,11 @@ use gpui::{
     relative,
 };
 use gpui_kit::assets::IconName;
-use vnbox_core::models::{Patch, PatchSourceType};
+use vnbox_core::models::Patch;
 use vnbox_core::patcher::{OverlayReport, PatchRootCandidate};
-use vnbox_core::services::patch::{self as patch_service, ImportedGamePatch, PatchImportDraft};
+use vnbox_core::services::patch::{ImportedGamePatch, PatchImportDraft};
 
-use crate::gpui_tokio::Tokio;
-use crate::state::game_config::{GameConfigState, NewPatch};
+use crate::state::game_config::GameConfigState;
 use crate::ui::alert::AlertDialog;
 use crate::ui::motion::{Presence, SPRING_SECTION, TAP_SCALE_PILL};
 use crate::ui::settings::{
@@ -26,7 +25,8 @@ use crate::ui::settings::{
 use crate::ui::surfaces::{DialogTone, dialog_button, empty_state_compact, frosted_elevated};
 use crate::ui::tap::TapExt as _;
 use crate::ui::theme::Palette;
-use crate::utils::{file_name_of, format_bytes, pick_files, pick_folder, strip_archive_extension};
+use crate::utils::{format_bytes, pick_files, pick_folder};
+use vnbox_core::services::game_config::file_name_of;
 
 /// 拖拽排序的负载：被拖动补丁在层级栈中的位置。
 #[derive(Clone)]
@@ -61,26 +61,6 @@ struct RootChoice {
     draft: PatchImportDraft,
     selected: usize,
     committing: bool,
-}
-
-fn new_patch(path: PathBuf) -> NewPatch {
-    let file_name = file_name_of(&path);
-    let (name, note, source_type) = if path.is_dir() {
-        (file_name, "文件夹补丁".to_string(), PatchSourceType::Folder)
-    } else {
-        let note = format!("来自压缩包（{file_name}）");
-        (
-            strip_archive_extension(&file_name),
-            note,
-            PatchSourceType::Archive,
-        )
-    };
-    NewPatch {
-        name,
-        note,
-        source_type,
-        source_path: path,
-    }
 }
 
 fn root_label(candidate: &PatchRootCandidate) -> String {
@@ -278,10 +258,9 @@ impl PatchesSection {
         cx.spawn(async move |this, cx| {
             let (mut imported, mut errors, mut pending) = (Vec::new(), Vec::new(), Vec::new());
             for path in paths {
-                let item = new_patch(path);
-                let label = item.name.clone();
+                let label = file_name_of(&path);
                 let prepared = config
-                    .update(cx, |c, cx| c.prepare_patch_import(item, cx))
+                    .update(cx, |c, cx| c.prepare_patch_import(path, cx))
                     .await;
                 let result = match prepared {
                     Ok(draft) if draft.detection.ambiguous => {
@@ -317,9 +296,9 @@ impl PatchesSection {
                 cx.notify();
             });
             if applied.is_err() && !pending.is_empty() {
-                cx.update(|cx| {
+                config.update(cx, |c, cx| {
                     for draft in pending {
-                        Tokio::spawn(cx, patch_service::discard_game_patch_import(draft)).detach();
+                        c.discard_patch_import(draft, cx);
                     }
                 });
             }

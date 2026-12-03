@@ -16,7 +16,8 @@ use crate::ui::settings::{
     settings_row_vertical, tag_chip,
 };
 use crate::ui::theme::Palette;
-use crate::utils::{is_supported_image_path, pick_file};
+use crate::utils::pick_file;
+use vnbox_core::media::is_supported_image_path;
 
 /// 文本字段：(标题, 占位提示, 是否等宽)。
 const BASIC_FIELDS: [(&str, &str, bool); 6] = [

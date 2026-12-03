@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use vnbox_core::models::ArchivePassword;
+use vnbox_core::services::archive_password::filter_passwords;
 
 use crate::state::settings::{AddPasswordOutcome, SettingsState};
 use crate::ui::settings::{
@@ -193,21 +194,7 @@ impl PasswordBookSection {
 
     /// 置顶优先、新建在前，再按关键字过滤密码与备注。
     fn filtered_passwords<'a>(&self, all: &'a [ArchivePassword]) -> Vec<&'a ArchivePassword> {
-        let q = self.search_query.trim().to_lowercase();
-        let mut list: Vec<&ArchivePassword> = all
-            .iter()
-            .filter(|item| {
-                q.is_empty()
-                    || item.password.to_lowercase().contains(&q)
-                    || item.label.to_lowercase().contains(&q)
-            })
-            .collect();
-        list.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| b.created_at.cmp(&a.created_at))
-        });
-        list
+        filter_passwords(all, &self.search_query)
     }
 
     fn render_search_bar(&self, p: &Palette, cx: &Context<Self>) -> Div {

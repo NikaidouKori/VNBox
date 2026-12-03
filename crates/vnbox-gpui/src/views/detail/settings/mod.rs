@@ -75,7 +75,7 @@ impl GameSettingsModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let basic = cx.new(|cx| BasicSection::new(config.clone(), window, cx));
-        let saves = cx.new(|cx| SavesSection::new(game_id.clone(), config.clone(), window, cx));
+        let saves = cx.new(|cx| SavesSection::new(config.clone(), window, cx));
         let patches = cx.new(|cx| PatchesSection::new(config, window, cx));
         let metadata = cx
             .new(|cx| MetadataSection::new(game_id.clone(), library.clone(), settings, window, cx));

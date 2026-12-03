@@ -8,13 +8,11 @@ use gpui_kit::assets::IconName;
 use vnbox_core::services::library::UpdateGameMetadataInput;
 
 use super::{GameDetailView, page_container};
-use crate::gpui_tokio::Tokio;
-use crate::state::library::status_label;
+use crate::state::library::{DescriptionTranslation, status_label};
 use crate::ui::surfaces::frosted_elevated;
 use crate::ui::theme::Palette;
 use crate::ui::toast::{ToastTone, toast};
 use crate::utils::{format_bytes, format_playtime, format_unix_date};
-use vnbox_core::llm::translate_description;
 use vnbox_core::util::is_chinese_text;
 
 /// 简介翻译状态：翻译前的原文用于「还原原文」，并记录对应译文快照以防外部修改简介后误覆盖。
@@ -73,20 +71,16 @@ impl GameDetailView {
     }
 
     pub(super) fn translate_description(&mut self, cx: &mut Context<Self>) {
-        let Some(game) = self
-            .library
-            .read(cx)
-            .find_game(&self.game_id)
-            .map(|g| g.game.clone())
-        else {
+        let Some(current) = self.library.read(cx).find_game(&self.game_id).map(|g| {
+            g.game
+                .description
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        }) else {
             return;
         };
-        let current = game
-            .description
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
         if current.is_empty()
             || self.translation.is_busy()
             || self
@@ -101,57 +95,27 @@ impl GameDetailView {
             .original
             .clone()
             .unwrap_or_else(|| current.clone());
-        let source_for_job = source.clone();
         let ai = self.settings.read(cx).settings.ai.clone();
-        let title = game.title;
         self.translation.translating = true;
         cx.notify();
 
-        let job = Tokio::spawn(cx, async move {
-            translate_description(&source_for_job, &ai, &title).await
+        let job = self.library.update(cx, |l, cx| {
+            l.translate_description(self.game_id.clone(), source.clone(), current, ai, cx)
         });
         self.translation.task = Some(cx.spawn(async move |this, cx| {
-            let translated = job.await.and_then(|result| result);
-            enum SaveOutcome {
-                Saved(String),
-                Stale,
-                Failed(String),
-            }
-            let outcome = match translated {
-                Ok(text) => {
-                    let snapshot = text.trim().to_string();
-                    match this.update(cx, |this, cx| {
-                        let still_same = this
-                            .library
-                            .read(cx)
-                            .find_game(&this.game_id)
-                            .and_then(|g| g.game.description.as_deref())
-                            .map(str::trim)
-                            == Some(current.as_str());
-                        still_same.then(|| this.save_description(text, cx))
-                    }) {
-                        Ok(Some(task)) => match task.await {
-                            Ok(()) => SaveOutcome::Saved(snapshot),
-                            Err(err) => SaveOutcome::Failed(err),
-                        },
-                        Ok(None) => SaveOutcome::Stale,
-                        Err(err) => SaveOutcome::Failed(err.to_string()),
-                    }
-                }
-                Err(err) => SaveOutcome::Failed(err),
-            };
+            let outcome = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.translation.translating = false;
                 match outcome {
-                    SaveOutcome::Saved(snapshot) => {
+                    Ok(DescriptionTranslation::Saved(snapshot)) => {
                         this.translation.original = Some(source);
                         this.translation.translated = Some(snapshot);
                         toast(cx, ToastTone::Success, "简介翻译完成");
                     }
-                    SaveOutcome::Stale => {
+                    Ok(DescriptionTranslation::Stale) => {
                         toast(cx, ToastTone::Info, "简介已更新，已跳过本次翻译结果");
                     }
-                    SaveOutcome::Failed(err) => {
+                    Err(err) => {
                         toast(cx, ToastTone::Error, format!("翻译简介失败：{err}"));
                     }
                 }

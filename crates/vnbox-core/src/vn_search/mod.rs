@@ -4,6 +4,7 @@ pub mod agent;
 pub mod dataset;
 pub mod db;
 mod index;
+mod persist;
 pub mod session;
 pub mod types;
 
@@ -16,6 +17,7 @@ pub use self::agent::{
     ChatMessage, ChatRole, ToolCallInfo, ToolCallStatus, interrupt_tool_calls, run_agent,
 };
 pub use self::db::VnDatabase;
+pub use self::persist::SessionPersister;
 pub use self::session::{ChatSession, SESSIONS_FILE, SessionList};
 use crate::error::{CoreResult, run_blocking};
 

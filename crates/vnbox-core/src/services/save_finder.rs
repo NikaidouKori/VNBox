@@ -9,7 +9,7 @@ use crate::save_finder::scanner::GameScanContext;
 use crate::save_finder::{SaveDirCandidate, SaveFinderState};
 use crate::util::clean_text;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanGameSaveInput {
     pub game_id: Option<String>,

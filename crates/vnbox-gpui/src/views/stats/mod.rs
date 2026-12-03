@@ -1,6 +1,6 @@
 //! 游玩统计模态框：极简数据总览（游玩时长 / 已通关作品、全年热力图、常玩制作社团与时长排行）。
 
-mod data;
+mod format;
 mod widgets;
 
 use std::collections::HashMap;
@@ -13,9 +13,10 @@ use gpui::{
     ScrollHandle, Subscription, Task, Window, div, point, prelude::*, px,
 };
 use gpui_kit::assets::IconName;
-use vnbox_core::repo::PlaySessionRepo;
+use vnbox_core::services::stats::{
+    SessionSnapshot, StatsOverview, build_overview, live_play_deltas, load_session_snapshot,
+};
 
-use self::data::{SessionSnapshot, StatsOverview, build_overview, heatmap_query_since_unix};
 use self::widgets::{render_heatmap_section, render_kpi_strip, render_rankings_section};
 use crate::gpui_tokio::Tokio;
 use crate::services::AppServices;
@@ -137,13 +138,11 @@ impl StatsModal {
     fn reload_sessions(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         let today = Local::now().date_naive();
-        let since_unix = heatmap_query_since_unix(today);
         let store = AppServices::store(cx);
-
-        let fetch = Tokio::run(cx, async move {
-            let window_sessions = PlaySessionRepo::list_finished_since(&store, since_unix)?;
-            Ok(SessionSnapshot { window_sessions })
-        });
+        let fetch = Tokio::run(
+            cx,
+            async move { load_session_snapshot(&store, today).await },
+        );
 
         self._load_task = Some(cx.spawn(async move |this, cx| {
             let result = fetch.await;
@@ -176,17 +175,12 @@ impl StatsModal {
     /// 收集当前仍在运行中的游戏的实时会话增量（秒）。
     fn live_deltas(&self, cx: &Context<Self>) -> HashMap<String, i64> {
         let runtime = self.runtime.read(cx);
-        let now = Utc::now().timestamp();
-        let mut map = HashMap::new();
-        for item in &self.library.read(cx).games {
-            if let Some(started_at) = runtime.started_at(&item.game.id) {
-                let delta = (now - started_at).max(0);
-                if delta > 0 {
-                    map.insert(item.game.id.clone(), delta);
-                }
-            }
-        }
-        map
+        let running = self.library.read(cx).games.iter().filter_map(|item| {
+            runtime
+                .started_at(&item.game.id)
+                .map(|started| (item.game.id.as_str(), started))
+        });
+        live_play_deltas(running, Utc::now().timestamp())
     }
 }
 

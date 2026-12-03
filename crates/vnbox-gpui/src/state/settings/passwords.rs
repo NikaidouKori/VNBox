@@ -2,8 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::{Context, Task};
 use vnbox_core::models::ArchivePassword;
-use vnbox_core::services::archive_password::{self, BatchPasswordItem};
-use vnbox_core::util::{generate_id, unix_now};
+use vnbox_core::services::archive_password::{self, draft_archive_password, plan_batch_import};
 
 use super::SettingsState;
 use crate::services::AppServices;
@@ -13,17 +12,6 @@ pub enum AddPasswordOutcome {
     Empty,
     Duplicate,
     Added,
-}
-
-fn local_entry(password: String, label: String) -> ArchivePassword {
-    ArchivePassword {
-        id: generate_id("pwd"),
-        password,
-        label,
-        pinned: false,
-        last_used_at: None,
-        created_at: unix_now(),
-    }
 }
 
 impl SettingsState {
@@ -80,7 +68,7 @@ impl SettingsState {
         }
 
         let epoch = self.passwords_epoch;
-        let entry = local_entry(password.clone(), label.clone());
+        let entry = draft_archive_password(password.clone(), label.clone());
         let temp_id = entry.id.clone();
         self.pending_temp_passwords.insert(temp_id.clone());
         self.passwords.insert(0, entry);
@@ -121,25 +109,14 @@ impl SettingsState {
         raw_text: &str,
         cx: &mut Context<Self>,
     ) -> Task<(usize, usize)> {
-        let mut seen: HashSet<String> = self.passwords.iter().map(|p| p.password.clone()).collect();
-        let mut skipped = 0usize;
-        let mut entries = Vec::new();
-        let mut temp_entries = Vec::new();
-        for (password, note) in parse_batch_password_lines(raw_text).into_iter().rev() {
-            if !seen.insert(password.clone()) {
-                skipped += 1;
-                continue;
-            }
-            let label = if note.is_empty() {
-                "批量导入".to_string()
-            } else {
-                note
-            };
-            let entry = local_entry(password.clone(), label.clone());
-            temp_entries.push((entry.id.clone(), password.clone()));
+        let (entries, skipped) =
+            plan_batch_import(raw_text, self.passwords.iter().map(|p| p.password.as_str()));
+        let mut temp_entries = Vec::with_capacity(entries.len());
+        for item in &entries {
+            let entry = draft_archive_password(item.password.clone(), item.label.clone());
+            temp_entries.push((entry.id.clone(), item.password.clone()));
             self.pending_temp_passwords.insert(entry.id.clone());
             self.passwords.insert(0, entry);
-            entries.push(BatchPasswordItem { password, label });
         }
         if entries.is_empty() {
             return Task::ready((0, skipped));
@@ -227,50 +204,5 @@ impl SettingsState {
         self.commit(cx, "清空密码本", |store| async move {
             archive_password::clear_archive_passwords(&store).await
         });
-    }
-}
-
-/// 解析批量导入密码文本：支持按换行、分号或制表符拆分，可选 `密码 #备注` 语法。
-fn parse_batch_password_lines(raw_text: &str) -> Vec<(String, String)> {
-    let mut parsed = Vec::new();
-    for line in raw_text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if let Some((left, right)) = line.split_once(" #") {
-            let password = left.trim();
-            if !password.is_empty() {
-                parsed.push((password.to_string(), right.trim().to_string()));
-            }
-            continue;
-        }
-        parsed.extend(
-            line.split([';', '；', '\t'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| (s.to_string(), String::new())),
-        );
-    }
-    parsed
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_batch_password_lines;
-
-    #[test]
-    fn parses_notes_and_separators() {
-        let parsed = parse_batch_password_lines("终点 #终点论坛\n a;b；c\td \n\n");
-        let pairs: Vec<(&str, &str)> = parsed
-            .iter()
-            .map(|(p, n)| (p.as_str(), n.as_str()))
-            .collect();
-        assert_eq!(
-            pairs,
-            [
-                ("终点", "终点论坛"),
-                ("a", ""),
-                ("b", ""),
-                ("c", ""),
-                ("d", "")
-            ]
-        );
     }
 }

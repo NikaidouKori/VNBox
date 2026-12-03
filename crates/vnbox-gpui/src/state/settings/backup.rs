@@ -74,7 +74,7 @@ impl SettingsState {
         if self.restoring_backup {
             return Task::ready(Err("正在恢复备份，请完成后再导出。".into()));
         }
-        let svc = AppServices::get(cx).clone();
+        let svc = AppServices::core(cx);
         let flush = self.writer.run(async { Ok(()) });
         let task = Tokio::run(cx, async move {
             let _ = flush.await;
@@ -104,7 +104,7 @@ impl SettingsState {
         self.restoring_backup = true;
         self.changed(cx);
 
-        let svc = AppServices::get(cx).clone();
+        let svc = AppServices::core(cx);
         let flush = self.writer.run(async { Ok(()) });
         let handle = Tokio::handle(cx).spawn(async move {
             let _ = flush.await;
@@ -168,7 +168,7 @@ impl SettingsState {
         self.syncing_webdav = true;
         self.changed(cx);
 
-        let svc = AppServices::get(cx).clone();
+        let svc = AppServices::core(cx);
         let flush = self.writer.run(async { Ok(()) });
         let handle = Tokio::handle(cx).spawn(async move {
             let _ = flush.await;
@@ -226,7 +226,7 @@ impl SettingsState {
         self.changed(cx);
 
         let current_sync = self.settings.sync.clone();
-        let svc = AppServices::get(cx).clone();
+        let svc = AppServices::core(cx);
         let flush = self.writer.run(async { Ok(()) });
         let handle = Tokio::handle(cx).spawn(async move {
             let _ = flush.await;

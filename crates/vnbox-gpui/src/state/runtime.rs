@@ -2,8 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::{Context, EventEmitter, Task};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
-use vnbox_core::launcher::{self, LaunchGameInput, LauncherEvent};
-use vnbox_core::services::save_slot::auto_backup_game_saves;
+use vnbox_core::launcher::LauncherEvent;
 
 use crate::gpui_tokio::Tokio;
 use crate::services::AppServices;
@@ -84,28 +83,22 @@ impl RuntimeState {
                 let ended_id = payload.game_id;
                 self.running.remove(&ended_id);
                 cx.emit(RuntimeEvent::Ended(ended_id.clone()));
-                self.trigger_auto_backup(ended_id, "on-exit", cx);
+                self.backup_after_exit(ended_id, cx);
             }
         }
         cx.notify();
     }
 
-    fn trigger_auto_backup(&self, game_id: String, timing: &'static str, cx: &mut Context<Self>) {
-        let svc = AppServices::get(cx).clone();
+    fn backup_after_exit(&self, game_id: String, cx: &mut Context<Self>) {
+        let svc = AppServices::core(cx);
         let id = game_id.clone();
-        let task = Tokio::run(cx, async move {
-            auto_backup_game_saves(&svc.store, id, timing).await
-        });
+        let task = Tokio::run(cx, async move { svc.backup_after_exit(id).await });
         cx.spawn(async move |this, cx| match task.await {
-            Ok(Some(_)) => {
-                let _ = this.update(cx, |_, cx| {
-                    cx.emit(RuntimeEvent::SaveBackedUp(game_id));
-                });
+            Ok(true) => {
+                let _ = this.update(cx, |_, cx| cx.emit(RuntimeEvent::SaveBackedUp(game_id)));
             }
-            Ok(None) => {}
-            Err(err) => {
-                eprintln!("自动备份存档失败（{timing}）：{err}");
-            }
+            Ok(false) => {}
+            Err(err) => eprintln!("自动备份存档失败（on-exit）：{err}"),
         })
         .detach();
     }
@@ -117,33 +110,14 @@ impl RuntimeState {
         }
         cx.notify();
 
-        let svc = AppServices::get(cx).clone();
+        let svc = AppServices::core(cx);
         let events = self.events.clone();
         let id = game_id.clone();
         let task = Tokio::run(cx, async move {
-            let backed_up = match auto_backup_game_saves(&svc.store, id.clone(), "on-launch").await
-            {
-                Ok(slot) => slot.is_some(),
-                Err(err) => {
-                    eprintln!("启动前自动备份存档失败：{}", err.as_str());
-                    false
-                }
-            };
-            let input = LaunchGameInput {
-                game_id: id,
-                ..Default::default()
-            };
-            launcher::launch_game(
-                svc.store,
-                svc.running_games,
-                svc.resource_dir,
-                input,
-                move |event| {
-                    let _ = events.send(event);
-                },
-            )
-            .await?;
-            Ok(backed_up)
+            svc.launch_game(id, move |event| {
+                let _ = events.send(event);
+            })
+            .await
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -166,11 +140,9 @@ impl RuntimeState {
         }
         cx.notify();
 
-        let svc = AppServices::get(cx).clone();
+        let svc = AppServices::core(cx);
         let id = game_id.clone();
-        let task = Tokio::run(cx, async move {
-            launcher::stop_game(&svc.running_games, &id).await
-        });
+        let task = Tokio::run(cx, async move { svc.stop_game(&id).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |state, cx| {

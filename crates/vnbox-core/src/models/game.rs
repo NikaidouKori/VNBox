@@ -33,7 +33,7 @@ pub struct SaveConfig {
 }
 
 /// 游戏核心主记录 (`games`)。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Game {
     pub id: String,
     pub title: String,

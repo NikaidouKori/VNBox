@@ -7,9 +7,15 @@ use gpui_kit::base::{
     ColorTokens, ScrollbarEntrance, ScrollbarMode, ScrollbarMotion, ScrollbarStyles,
     ScrollbarTheme, SemanticThemeTokens, TextViewDefaults, TextViewStyle, Theme, ThemeAppearance,
 };
+use vnbox_core::media::{
+    LumaGrid, analyze_image_is_light, decode_bgra_frames, default_fanart_cache_path,
+    read_hero_cache,
+};
 use vnbox_core::models::AppSettings;
-use vnbox_core::services::app_settings::{self, AppearanceAssetKind, BACKGROUND_SUBDIR};
-use vnbox_core::util::is_safe_filename;
+use vnbox_core::services::app_settings::AppearanceAssetKind;
+use vnbox_core::services::appearance;
+
+pub use vnbox_core::services::appearance::ThemePreference;
 
 use crate::gpui_tokio::Tokio;
 use crate::services::AppServices;
@@ -17,35 +23,7 @@ use crate::state::settings::{SettingsEvent, SettingsState};
 use crate::ui::motion::{Presence, SPRING_SECTION};
 use crate::ui::theme::Palette;
 use crate::ui::toast::{ToastTone, toast};
-use crate::utils::{
-    LumaGrid, analyze_image_is_light, decode_render_image, default_fanart_cache_path,
-    is_supported_image_path, pick_file, read_hero_cache, write_hero_cache_from_path,
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThemePreference {
-    Light,
-    Dark,
-    System,
-}
-
-impl ThemePreference {
-    pub fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "light" => Self::Light,
-            "dark" => Self::Dark,
-            _ => Self::System,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Light => "light",
-            Self::Dark => "dark",
-            Self::System => "system",
-        }
-    }
-}
+use crate::utils::{hero_render, pick_file, render_image};
 
 fn is_dark_appearance(appearance: WindowAppearance) -> bool {
     matches!(
@@ -55,9 +33,7 @@ fn is_dark_appearance(appearance: WindowAppearance) -> bool {
 }
 
 fn resolve_asset_path(app_data_dir: &Path, filename: Option<&str>) -> Option<Arc<Path>> {
-    let name = filename.map(str::trim).filter(|s| is_safe_filename(s))?;
-    let path = app_data_dir.join(BACKGROUND_SUBDIR).join(name);
-    path.is_file().then(|| path.into())
+    appearance::resolve_asset_path(app_data_dir, filename).map(Into::into)
 }
 
 fn asset_slot_index(kind: AppearanceAssetKind) -> usize {
@@ -115,12 +91,8 @@ impl AppearanceState {
         app_data_dir: &Path,
         settings: &AppSettings,
     ) -> Option<DecodedBackground> {
-        let path = resolve_asset_path(
-            app_data_dir,
-            settings.appearance.custom_background.as_deref(),
-        )?;
-        let image = decode_render_image(&path)?;
-        Some((path, image))
+        let (path, frames) = appearance::load_custom_background(app_data_dir, settings)?;
+        Some((path.into(), render_image(frames)))
     }
 
     /// 打开窗口前直接读取已预计算的默认横幅缓存，进入回退详情页时无需解码立即可用。
@@ -128,9 +100,9 @@ impl AppearanceState {
         app_data_dir: &Path,
         settings: &AppSettings,
     ) -> Option<DecodedFanart> {
-        let path = resolve_asset_path(app_data_dir, settings.appearance.default_fanart.as_deref())?;
-        let (image, luma) = read_hero_cache(&default_fanart_cache_path(app_data_dir))?;
-        Some((path, image, luma))
+        let (path, hero) = appearance::load_default_fanart(app_data_dir, settings)?;
+        let (image, luma) = hero_render(hero);
+        Some((path.into(), image, luma))
     }
 
     pub fn new(
@@ -199,21 +171,12 @@ impl AppearanceState {
     }
 
     fn resolved_dark(&self, cx: &App) -> bool {
-        match self.theme_preference(cx) {
-            ThemePreference::Light => false,
-            ThemePreference::Dark => true,
-            ThemePreference::System => {
-                let auto = self
-                    .settings
-                    .read(cx)
-                    .settings
-                    .appearance
-                    .auto_theme_from_background;
-                self.detected_bg_dark
-                    .filter(|_| auto && self.custom_background_path.is_some())
-                    .unwrap_or(self.system_dark)
-            }
-        }
+        appearance::resolve_dark_theme(
+            &self.settings.read(cx).settings.appearance,
+            self.detected_bg_dark,
+            self.custom_background_path.is_some(),
+            self.system_dark,
+        )
     }
 
     pub fn apply_resolved_theme(&self, cx: &mut App) {
@@ -338,7 +301,7 @@ impl AppearanceState {
             return;
         }
         let target_path = path.clone();
-        let decode = Tokio::run_blocking(cx, move || decode_render_image(&path));
+        let decode = Tokio::run_blocking(cx, move || decode_bgra_frames(&path).map(render_image));
         self._bg_decode_task = Some(cx.spawn(async move |this, cx| {
             let decoded = decode.await.ok().flatten();
             let _ = this.update(cx, |state, cx| {
@@ -365,7 +328,7 @@ impl AppearanceState {
             return;
         }
         let cache_path = default_fanart_cache_path(&AppServices::get(cx).app_data_dir);
-        let load = Tokio::run_blocking(cx, move || read_hero_cache(&cache_path));
+        let load = Tokio::run_blocking(cx, move || read_hero_cache(&cache_path).map(hero_render));
         self._fanart_load_task = Some(cx.spawn(async move |this, cx| {
             let loaded = load.await.ok().flatten();
             let _ = this.update(cx, |state, cx| {
@@ -401,23 +364,7 @@ impl AppearanceState {
         self._analyze_task = None;
         self.detected_bg_dark = bg_dark;
         self.settings.update(cx, |s, cx| {
-            s.update_appearance(
-                |a| {
-                    a.custom_background_dark = bg_dark;
-                    if let Some(dark) = bg_dark
-                        && a.auto_theme_from_background
-                    {
-                        a.theme_preference = if dark {
-                            ThemePreference::Dark
-                        } else {
-                            ThemePreference::Light
-                        }
-                        .as_str()
-                        .to_string();
-                    }
-                },
-                cx,
-            );
+            s.update_appearance(|a| appearance::apply_background_analysis(a, bg_dark), cx);
         });
         self.apply_resolved_theme(cx);
         cx.notify();
@@ -438,44 +385,20 @@ impl AppearanceState {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        if !is_supported_image_path(&path) {
-            toast(cx, ToastTone::Error, "不支持该文件格式，请选择图片文件");
-            return;
-        }
-        let svc = AppServices::get(cx).clone();
+        let svc = AppServices::core(cx);
         let req = Tokio::run(cx, async move {
-            let prebuilt_fanart = if kind == AppearanceAssetKind::Fanart {
-                let src = path.clone();
-                let cache_path = default_fanart_cache_path(&svc.app_data_dir);
-                let built = tokio::task::spawn_blocking(move || {
-                    write_hero_cache_from_path(&src, &cache_path)
-                })
-                .await
-                .map_err(|_| "图片处理失败，请更换其他图片重试".to_string())??;
-                Some(built)
-            } else {
-                None
-            };
-            let source = path.to_string_lossy().into_owned();
-            let filename = app_settings::set_appearance_asset_from_path(
-                &svc.store,
-                &svc.app_data_dir,
-                kind,
-                source,
-            )
-            .await?;
-            Ok((Some(filename), prebuilt_fanart))
+            let (filename, prebuilt) =
+                appearance::set_appearance_asset(&svc.store, &svc.app_data_dir, kind, path).await?;
+            Ok((Some(filename), prebuilt.map(hero_render)))
         });
         self.finish_asset_request(kind, "设置", req, cx);
     }
 
     pub fn clear_asset(&mut self, kind: AppearanceAssetKind, cx: &mut Context<Self>) {
-        let svc = AppServices::get(cx).clone();
+        let svc = AppServices::core(cx);
         let req = Tokio::run(cx, async move {
-            app_settings::clear_appearance_asset(&svc.store, &svc.app_data_dir, kind).await?;
-            if kind == AppearanceAssetKind::Fanart {
-                let _ = tokio::fs::remove_file(default_fanart_cache_path(&svc.app_data_dir)).await;
-            }
+            appearance::clear_appearance_asset_with_cache(&svc.store, &svc.app_data_dir, kind)
+                .await?;
             Ok((None, None))
         });
         self.finish_asset_request(kind, "清除", req, cx);
@@ -521,14 +444,7 @@ impl AppearanceState {
                                 state.analyzing_bg = false;
                                 state.detected_bg_dark = None;
                                 state.settings.update(cx, |s, cx| {
-                                    s.update_appearance(
-                                        |a| {
-                                            a.custom_background_dark = None;
-                                            a.theme_preference =
-                                                ThemePreference::System.as_str().to_string();
-                                        },
-                                        cx,
-                                    );
+                                    s.update_appearance(appearance::reset_background_theme, cx);
                                 });
                             } else if let Some(path) = resolved_path {
                                 state.custom_background_path = Some(path.clone());

@@ -197,3 +197,31 @@ mod tests {
         ));
     }
 }
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 连接探测结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LlmProbeStatus {
+    Ok,
+    Unauthorized,
+    BadResponse,
+    Unreachable,
+}
+
+/// 通过 `GET {base_url}/models` 探测 AI 服务可用性；配置无效时返回 `Err(面向用户的提示)`，
+/// 否则返回 `(模型名, 探测结果)`。
+pub async fn probe_endpoint(ai: &AiModelSettings) -> Result<(String, LlmProbeStatus), String> {
+    let endpoint = LlmEndpoint::from_settings(ai)?;
+    let url = format!("{}/models", endpoint.base_url);
+    let headers = [("Authorization", format!("Bearer {}", endpoint.api_key))];
+    let status = match net::get_text(&url, &headers, PROBE_TIMEOUT, None).await {
+        Err(_) => LlmProbeStatus::Unreachable,
+        Ok(resp) => match resp.status {
+            200..=299 => LlmProbeStatus::Ok,
+            401 | 403 => LlmProbeStatus::Unauthorized,
+            _ => LlmProbeStatus::BadResponse,
+        },
+    };
+    Ok((endpoint.model, status))
+}

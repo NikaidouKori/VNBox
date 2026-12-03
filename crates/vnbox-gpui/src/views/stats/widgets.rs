@@ -4,13 +4,11 @@ use chrono::{Datelike as _, NaiveDate};
 use gpui::{Context, Div, FontWeight, Hsla, div, prelude::*, px};
 
 use super::StatsModal;
-use super::data::{
-    DeveloperRankItem, GameRankItem, HeatmapDay, StatsOverview, format_kpi_playtime,
-    format_short_hours, weekday_short_zh,
-};
+use super::format::{format_kpi_playtime, format_short_hours, weekday_short_zh};
 use crate::state::library::status_label;
 use crate::ui::theme::Palette;
 use crate::utils::format_playtime;
+use vnbox_core::services::stats::{DeveloperRankItem, GameRankItem, HeatmapDay, StatsOverview};
 
 /// 下方双栏（常玩制作社团 / 时长排行）统一的固定行高，确保左右两栏每行像素级对齐。
 const RANK_ROW_HEIGHT: f32 = 58.;
@@ -148,7 +146,7 @@ pub(super) fn render_heatmap_section(
                         .relative()
                         .h(px(month_row_h))
                         .w(px(cell_size))
-                        .children(week.month_label.clone().map(|label| {
+                        .children(week.month_label.map(|m| format!("{m}月")).map(|label| {
                             div()
                                 .absolute()
                                 .top_0()

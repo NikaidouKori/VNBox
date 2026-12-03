@@ -9,14 +9,11 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use vnbox_core::save_finder::SaveDirCandidate;
-use vnbox_core::services::save_finder::{
-    ScanGameSaveInput, expand_windows_env_vars, scan_game_save_candidates,
-};
+use vnbox_core::services::game_config::{same_save_path, save_import_defaults};
+use vnbox_core::services::save_finder::expand_windows_env_vars;
 
 use self::rows::{CandidateRow, SlotRow, slot_group};
 use super::bound::BoundField;
-use crate::gpui_tokio::Tokio;
-use crate::services::AppServices;
 use crate::state::game_config::{GameConfigState, SaveSettings};
 use crate::ui::settings::{
     Dropdown, Feedback, InlineIconTone, InlineNoteEditor, LiquidToggle, NoteEditState, PopoverItem,
@@ -24,10 +21,7 @@ use crate::ui::settings::{
 };
 use crate::ui::surfaces::empty_state_compact;
 use crate::ui::theme::Palette;
-use crate::utils::{
-    file_name_of, format_short_datetime, pick_file, pick_folder, strip_archive_extension,
-    unix_to_iso,
-};
+use crate::utils::{format_short_datetime, pick_file, pick_folder, unix_to_iso};
 
 fn auto_backup_items() -> Vec<PopoverItem> {
     vec![
@@ -51,13 +45,6 @@ fn max_backup_items() -> Vec<PopoverItem> {
     .collect()
 }
 
-fn normalize_path(raw: &str) -> String {
-    raw.trim()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase()
-}
-
 /// 依赖已指定存档路径的下方分组：未指定路径时半透明展示并屏蔽全部交互。
 fn dependent_section(section: Div, enabled: bool) -> Div {
     if enabled {
@@ -71,7 +58,6 @@ fn dependent_section(section: Div, enabled: bool) -> Div {
 }
 
 pub struct SavesSection {
-    game_id: String,
     config: Entity<GameConfigState>,
     save_path: BoundField<InputState>,
     backup_name: Entity<InputState>,
@@ -91,7 +77,6 @@ pub struct SavesSection {
 
 impl SavesSection {
     pub fn new(
-        game_id: String,
         config: Entity<GameConfigState>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -130,7 +115,6 @@ impl SavesSection {
             }),
         ];
         Self {
-            game_id,
             config,
             save_path,
             backup_name,
@@ -190,20 +174,7 @@ impl SavesSection {
         self.path_feedback = None;
         cx.notify();
 
-        let svc = AppServices::get(cx).clone();
-        let input = ScanGameSaveInput {
-            game_id: Some(self.game_id.clone()),
-            title: None,
-            original_title: None,
-            developer: None,
-            install_dir: None,
-            exe_rel_path: None,
-            engine: None,
-            limit: Some(5),
-        };
-        let scan = Tokio::run(cx, async move {
-            scan_game_save_candidates(&svc.store, svc.save_finder, svc.resource_dir, input).await
-        });
+        let scan = self.config.update(cx, |c, cx| c.scan_save_candidates(cx));
         cx.spawn(async move |this, cx| {
             let result = scan.await;
             let _ = this.update(cx, |this, cx| {
@@ -307,15 +278,8 @@ impl SavesSection {
             if !started {
                 return;
             }
-            let file_name = file_name_of(&path);
-            let slot = config.update(cx, |c, cx| {
-                c.import_save(
-                    path,
-                    &strip_archive_extension(&file_name),
-                    format!("来自文件（{file_name}）"),
-                    cx,
-                )
-            });
+            let (name, note) = save_import_defaults(&path);
+            let slot = config.update(cx, |c, cx| c.import_save(path, &name, note, cx));
             let feedback = match slot.await {
                 Ok(slot) => Feedback::success(format!("已导入存档「{}」。", slot.name)),
                 Err(err) => Feedback::error(format!("导入存档失败：{err}")),
@@ -420,8 +384,7 @@ impl Render for SavesSection {
                 config.last_backup_at(),
             )
         };
-        let has_save_path = !saves.save_path.trim().is_empty();
-        let current_path = normalize_path(&saves.save_path);
+        let has_save_path = saves.has_save_path();
 
         let candidate_rows: Vec<_> = self
             .candidates
@@ -432,7 +395,7 @@ impl Render for SavesSection {
                 CandidateRow {
                     index: ix,
                     candidate: cand.clone(),
-                    selected: current_path == normalize_path(&cand.path),
+                    selected: same_save_path(&saves.save_path, &cand.path),
                     on_select: Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.select_candidate(select_path.clone(), cx)
                     })),
@@ -644,15 +607,5 @@ impl Render for SavesSection {
             .child(path_group)
             .child(backup_group)
             .child(switch_group)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalizes_paths_for_comparison() {
-        assert_eq!(normalize_path(" D:/Games/Save\\ "), "d:\\games\\save");
     }
 }

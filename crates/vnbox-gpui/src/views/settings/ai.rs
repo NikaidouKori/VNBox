@@ -1,11 +1,8 @@
-use std::time::Duration;
-
 use crate::ui::input::{InputState, TextareaState};
 use gpui::{Context, Entity, Render, Subscription, Window, div, prelude::*, px};
 use vnbox_core::data_files::ManagedDatabase;
-use vnbox_core::llm::LlmEndpoint;
+use vnbox_core::llm::{self, LlmEndpoint, LlmProbeStatus};
 use vnbox_core::models::AiModelSettings;
-use vnbox_core::net::{self, TextResponse};
 
 use super::bound_input::BoundInput;
 use crate::gpui_tokio::Tokio;
@@ -115,31 +112,26 @@ impl AiModelSection {
         if self.testing_api {
             return;
         }
-        let endpoint = match LlmEndpoint::from_settings(&self.settings.read(cx).settings.ai) {
-            Ok(endpoint) => endpoint,
-            Err(msg) => {
-                self.api_feedback = Some(Feedback::error(msg));
-                cx.notify();
-                return;
-            }
-        };
+        if let Err(msg) = LlmEndpoint::from_settings(&self.settings.read(cx).settings.ai) {
+            self.api_feedback = Some(Feedback::error(msg));
+            cx.notify();
+            return;
+        }
 
         self.testing_api = true;
         self.api_feedback = None;
         cx.notify();
 
-        let url = format!("{}/models", endpoint.base_url);
-        let headers = [("Authorization", format!("Bearer {}", endpoint.api_key))];
-        let model = endpoint.model;
-        let req = Tokio::spawn(cx, async move {
-            net::get_text(&url, &headers, Duration::from_secs(5), None).await
-        });
+        let ai = self.settings.read(cx).settings.ai.clone();
+        let req = Tokio::spawn(cx, async move { llm::probe_endpoint(&ai).await });
         cx.spawn(async move |this, cx| {
-            let result = req.await;
+            let result = req.await.and_then(|r| r);
             let _ = this.update(cx, |state, cx| {
                 state.testing_api = false;
                 state.api_feedback =
-                    Some(result.map_or_else(Feedback::error, |r| probe_feedback(r, &model)));
+                    Some(result.map_or_else(Feedback::error, |(model, status)| {
+                        probe_feedback(status, &model)
+                    }));
                 cx.notify();
             });
         })
@@ -147,12 +139,16 @@ impl AiModelSection {
     }
 }
 
-fn probe_feedback(response: Result<TextResponse, String>, model: &str) -> Feedback {
-    match response.map(|r| r.status) {
-        Err(_) => Feedback::warning(format!("无法连接到服务（{model}），请检查网络或服务地址。")),
-        Ok(200..=299) => Feedback::success(format!("连接正常（{model}）。")),
-        Ok(401 | 403) => Feedback::error("访问密钥无效，请核对后重试。"),
-        Ok(_) => Feedback::warning("服务响应异常，请检查服务地址或稍后重试。"),
+fn probe_feedback(status: LlmProbeStatus, model: &str) -> Feedback {
+    match status {
+        LlmProbeStatus::Unreachable => {
+            Feedback::warning(format!("无法连接到服务（{model}），请检查网络或服务地址。"))
+        }
+        LlmProbeStatus::Ok => Feedback::success(format!("连接正常（{model}）。")),
+        LlmProbeStatus::Unauthorized => Feedback::error("访问密钥无效，请核对后重试。"),
+        LlmProbeStatus::BadResponse => {
+            Feedback::warning("服务响应异常，请检查服务地址或稍后重试。")
+        }
     }
 }
 

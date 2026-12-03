@@ -1,12 +1,11 @@
 //! 检索助手会话状态：会话列表与 Agent 生成任务的 GPUI 封装，业务逻辑位于 `vnbox_core::vn_search`。
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity, EventEmitter, Task};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use vnbox_core::llm::LlmEndpoint;
-use vnbox_core::vn_search::{SESSIONS_FILE, SessionList, interrupt_tool_calls, run_agent};
+use vnbox_core::vn_search::{SessionList, SessionPersister, interrupt_tool_calls, run_agent};
 
 use crate::gpui_tokio::Tokio;
 use crate::services::AppServices;
@@ -20,16 +19,11 @@ pub enum VnSearchEvent {
     MessagesUpdated,
 }
 
-enum PersistCmd {
-    Save(SessionList),
-    Reload(oneshot::Sender<SessionList>),
-}
-
 pub struct VnSearchStore {
     pub history: SessionList,
     pub is_generating: bool,
     settings: Entity<SettingsState>,
-    persist_tx: mpsc::UnboundedSender<PersistCmd>,
+    persister: SessionPersister,
     /// 生成任务；丢弃即中止后台 Agent。
     agent_task: Option<Task<()>>,
     /// 备份恢复后的磁盘重载任务；若用户在加载完成前操作会话则自动取消。
@@ -40,56 +34,14 @@ impl EventEmitter<VnSearchEvent> for VnSearchStore {}
 
 impl VnSearchStore {
     pub fn new(settings: Entity<SettingsState>, cx: &mut Context<Self>) -> Self {
-        let path: PathBuf = AppServices::get(cx).app_data_dir.join(SESSIONS_FILE);
-        let history = SessionList::load(&path);
-
-        // 串行化会话落盘与备份恢复重载：合并短时间内的多次保存；遇 Reload 时丢弃队列中旧快照避免覆盖已恢复文件。
-        let (persist_tx, mut persist_rx) = mpsc::unbounded_channel::<PersistCmd>();
-        Tokio::handle(cx).spawn(async move {
-            let mut pending: Option<PersistCmd> = None;
-            loop {
-                let cmd = match pending.take() {
-                    Some(cmd) => cmd,
-                    None => match persist_rx.recv().await {
-                        Some(cmd) => cmd,
-                        None => break,
-                    },
-                };
-                match cmd {
-                    PersistCmd::Save(mut latest) => {
-                        let mut superseded = false;
-                        while let Ok(next) = persist_rx.try_recv() {
-                            match next {
-                                PersistCmd::Save(newer) => latest = newer,
-                                reload @ PersistCmd::Reload(_) => {
-                                    pending = Some(reload);
-                                    superseded = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if !superseded {
-                            let path = path.clone();
-                            let _ = tokio::task::spawn_blocking(move || latest.save(&path)).await;
-                        }
-                    }
-                    PersistCmd::Reload(tx) => {
-                        let path = path.clone();
-                        if let Ok(loaded) =
-                            tokio::task::spawn_blocking(move || SessionList::load(&path)).await
-                        {
-                            let _ = tx.send(loaded);
-                        }
-                    }
-                }
-            }
-        });
+        let app_data_dir = AppServices::get(cx).app_data_dir.clone();
+        let (persister, history) = SessionPersister::start(&Tokio::handle(cx), app_data_dir);
 
         Self {
             history,
             is_generating: false,
             settings,
-            persist_tx,
+            persister,
             agent_task: None,
             reload_task: None,
         }
@@ -103,7 +55,7 @@ impl VnSearchStore {
 
     fn persist(&mut self) {
         self.reload_task = None;
-        let _ = self.persist_tx.send(PersistCmd::Save(self.history.clone()));
+        self.persister.save(self.history.clone());
     }
 
     fn notify_updated(cx: &mut Context<Self>) {
@@ -117,10 +69,11 @@ impl VnSearchStore {
         self.is_generating = false;
         cx.notify();
 
-        let (tx, rx) = oneshot::channel();
-        let _ = self.persist_tx.send(PersistCmd::Reload(tx));
+        let persister = self.persister.clone();
         self.reload_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(history) = rx.await else { return };
+            let Some(history) = persister.reload().await else {
+                return;
+            };
             let _ = this.update(cx, |store, cx| {
                 store.reload_task = None;
                 store.history = history;

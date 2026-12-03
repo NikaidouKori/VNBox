@@ -29,3 +29,4 @@ futures-util = "0.3"
 eventsource-stream = "0.2.3"
 ruzstd = "0.3.1"
 sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

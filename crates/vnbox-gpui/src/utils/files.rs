@@ -1,5 +1,7 @@
 use std::future::Future;
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use gpui::{App, PathPromptOptions, SharedString};
 
@@ -155,39 +157,4 @@ pub fn pick_folder(
 ) -> impl Future<Output = Option<PathBuf>> + 'static {
     let picked = prompt(cx, message.into(), false, true, false);
     async move { picked.await.into_iter().next() }
-}
-
-/// 去除压缩包 / 存档文件扩展名，用作默认显示名称。
-pub fn strip_archive_extension(name: &str) -> String {
-    const EXTENSIONS: [&str; 12] = [
-        ".tar.gz", ".tgz", ".tar", ".zip", ".7z", ".rar", ".gz", ".xz", ".bz2", ".sav", ".dat",
-        ".ksd",
-    ];
-    let lower = name.to_ascii_lowercase();
-    EXTENSIONS
-        .iter()
-        .find(|ext| lower.ends_with(**ext))
-        .map_or_else(
-            || name.to_string(),
-            |ext| name[..name.len() - ext.len()].to_string(),
-        )
-}
-
-/// 路径最后一段的显示名称。
-pub fn file_name_of(path: &Path) -> String {
-    path.file_name()
-        .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy())
-        .into_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strips_archive_extensions() {
-        assert_eq!(strip_archive_extension("patch.TAR.GZ"), "patch");
-        assert_eq!(strip_archive_extension("汉化补丁.7z"), "汉化补丁");
-        assert_eq!(strip_archive_extension("readme.txt"), "readme.txt");
-    }
 }

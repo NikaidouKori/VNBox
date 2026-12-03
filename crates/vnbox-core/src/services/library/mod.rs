@@ -1,5 +1,7 @@
+mod media;
 mod paths;
 mod sync;
+mod view;
 
 use std::collections::HashMap;
 
@@ -10,6 +12,12 @@ use crate::error::{CoreResult, run_blocking};
 use crate::models::{Game, GameStatus, LaunchConfig, SaveConfig, TagSource};
 use crate::repo::{CreateGame, GameNameRepo, GameRepo, GameTagRepo};
 use crate::util::{clean_text, generate_id};
+pub use media::{
+    MediaKind, MediaPrepareOptions, TranslateOutcome, apply_scraped_candidate,
+    apply_scraped_metadata, create_game_with_media, release_hero_cache, remove_game,
+    save_game_metadata, set_game_media, translate_game_description,
+    update_game_metadata_with_media,
+};
 pub use paths::GamePathValidationResult;
 use paths::{
     check_game_paths, find_duplicate_game_title, find_overlapping_install_dir,
@@ -17,6 +25,10 @@ use paths::{
 };
 pub use sync::TagSyncMode;
 use sync::{sync_game_names, sync_game_tags};
+pub use view::{
+    LibraryFilters, LibrarySection, STATUS_ORDER, SectionId, available_developers, available_tags,
+    build_sections, has_active_search_or_filter, next_terminal_status, search_games, status_rank,
+};
 
 /// 返回给 UI 层的完整游戏条目（包含关联标签与去重后的额外别名列表）。
 #[derive(Debug, Clone, Serialize)]
@@ -28,7 +40,7 @@ pub struct GameWithTags {
     pub aliases: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateGameInput {
     pub title: String,
