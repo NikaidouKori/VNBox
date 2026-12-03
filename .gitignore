@@ -1,0 +1,29 @@
+# Logs
+logs
+*.log
+
+# Build artifacts
+/target
+/dist
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+model/*
+
+# Runtime databases and third-party binaries (fetched via scripts/setup-resources.ps1)
+/resources/vn_mapper/vn_mapper.vnmap
+/resources/vn_search/vndb/
+/resources/vn_model/*
+/resources/7z/*.exe
+/resources/7z/*.dll
+/resources/LE/*.exe
+/resources/LE/*.dll

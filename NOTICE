@@ -1,0 +1,49 @@
+VNBox
+Copyright 2026 Kori
+
+This product is licensed under the Apache License, Version 2.0.
+You may obtain a copy of the License in the LICENSE file or at:
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+==============================================================================
+Third-Party Notices and Attributions
+==============================================================================
+
+1. GPUI (Zed / Sonora / NikaidouKori fork)
+   Licensed under the Apache License, Version 2.0.
+   Copyright 2022 - 2025 Zed Industries, Inc.
+
+   This product includes GPUI from the Zed repository
+   (https://github.com/zed-industries/zed), modified by Sonora contributors
+   (https://github.com/sonorahq/gpui), and further adapted in
+   https://github.com/NikaidouKori/gpui with Liquid Glass backdrop shaders.
+
+2. AndroidLiquidGlass (Kyant0/AndroidLiquidGlass)
+   https://github.com/Kyant0/AndroidLiquidGlass
+   Licensed under the Apache License, Version 2.0.
+
+   Liquid Glass backdrop shaders (refraction, 7-band chromatic dispersion,
+   vibrancy, and directional rim highlight) in the GPUI fork and Liquid Glass
+   UI controls (crates/vnbox-gpui/src/ui/liquid/) are ported and adapted from
+   Kyant0/AndroidLiquidGlass.
+
+3. GPUI Kit (longbridge/gpui-kit)
+   https://github.com/longbridge/gpui-kit
+   Licensed under the Apache License, Version 2.0.
+
+   Used via the v0.7.3 compatibility fork at
+   https://github.com/NikaidouKori/gpui-kit.
+
+4. Bundled Tools, Models, and Data
+   - 7-Zip / 7-Zip-zstd: see resources/7z/License.txt
+     (https://www.7-zip.org/ and https://github.com/mcmilk/7-Zip-zstd)
+   - Locale Emulator: see resources/LE/COPYING.txt and resources/LE/COPYING.LESSER
+   - Cross-database ID mapping (resources/vn_mapper/vn_mapper.db):
+     PotatoDBMapper (see resources/vn_mapper/README.md; YMGal data is for
+     non-commercial use only)
+   - Save detection training data & rules: derived from Ludusavi Manifest and
+     Winapp2 community rules
+   - CJK character folding table embedded in resources/vn_model/save_gbdt.bin:
+     derived from OpenCC v1.1.9 dictionaries (TSCharacters, JPVariants,
+     JPShinjitaiCharacters; https://github.com/BYVoid/OpenCC, Apache-2.0)

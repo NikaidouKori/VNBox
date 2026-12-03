@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vnbox-core",
+    "crates/vnbox-gpui",
+]
+default-members = ["crates/vnbox-gpui"]
+
+# Debug 构建下对图像解码依赖开启优化，避免高清壁纸软解耗时过长。
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 'z'
+panic = "abort"
+strip = true

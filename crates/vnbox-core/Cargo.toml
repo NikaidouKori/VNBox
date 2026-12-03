@@ -1,0 +1,31 @@
+[package]
+name = "vnbox-core"
+version = "0.1.0"
+description = "Core business logic for VNBox (UI-agnostic)"
+authors = ["you"]
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
+pelite = "0.10"
+file-format = "0.29.0"
+reqwest = { version = "0.12", features = ["json", "socks", "stream"] }
+zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+chrono = "0.4"
+tempfile = "3"
+walkdir = "2.5"
+percent-encoding = "2"
+quick-xml = { version = "0.41", features = ["serialize"] }
+unicode-normalization = "0.1.26"
+ib-matcher = { version = "0.4.5", features = ["pinyin"] }
+nucleo-matcher = "0.3"
+strsim = "0.11"
+regex = "1"
+unicode-script = "0.5"
+futures-util = "0.3"
+eventsource-stream = "0.2.3"
+ruzstd = "0.3.1"
+sha2 = "0.10"
